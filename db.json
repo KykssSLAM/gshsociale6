@@ -1,0 +1,63 @@
+{
+    "user": [
+        {
+            "id": 1,
+            "name": "Kylian",
+            "email": "kylian@gmail.com",
+            "password": "1234",
+            "bio": "",
+            "avatarUrl": ""
+        },
+        {
+            "id": 2,
+            "name": "Voltaa91",
+            "email": "voltaa@gmail.com",
+            "password": "1234",
+            "bio": "",
+            "avatarUrl": ""
+        },
+        {
+            "id": 3,
+            "name": "kykss",
+            "email": "kykss@gmail.com",
+            "password": "kykss",
+            "bio": "",
+            "avatarUrl": ""
+        },
+        {
+            "id": 4,
+            "name": "Voltaa971",
+            "email": "xvoltaa@gmail.com",
+            "password": "1234",
+            "bio": "",
+            "avatarUrl": ""
+        }
+    ],
+    "posts": [
+        {
+            "id": 1,
+            "authorId": 2,
+            "content": "dsqd",
+            "imageUrl": "",
+            "createdAt": "2026-04-01T06:09:25.842Z"
+        },
+        {
+            "id": 2,
+            "authorId": 2,
+            "content": "sdsqddddddddddq",
+            "imageUrl": "",
+            "createdAt": "2026-04-01T06:09:28.233Z"
+        }
+    ],
+    "likes": [
+        {
+            "postId": 2,
+            "userId": 2
+        },
+        {
+            "postId": 1,
+            "userId": 2
+        }
+    ],
+    "comments": []
+}
