@@ -34,7 +34,7 @@ export const useAuthStore = defineStore('auth', () => {
     if (!u) return
     if (u.name) userName.value = u.name
     if (u.id != null) userId.value = String(u.id)
-    user.value = { ...(user.value || {}), ...u }
+    user.value = { ...user.value, ...u }
   }
 
   function logout() {

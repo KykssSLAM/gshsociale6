@@ -345,7 +345,7 @@ app.post('/posts', requireAuth, (req, res) => {
   if (process.env.LOG_BODY !== '0') {
     const img =
       typeof imageUrl !== 'undefined' && String(imageUrl).trim() ? String(imageUrl).trim() : ''
-    // eslint-disable-next-line no-console
+     
     console.log(JSON.stringify({ content: text, imageUrl: img }))
   }
 
@@ -471,7 +471,7 @@ app.post('/posts/:postId/comments', requireAuth, (req, res) => {
 
 // démarrage — URL affichée en console (souvent http://localhost:3001)
 app.listen(PORT, () => {
-  // eslint-disable-next-line no-console
+   
   console.log(`API GSH Social (Express): http://localhost:${PORT}`)
 })
 
