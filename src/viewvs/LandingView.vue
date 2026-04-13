@@ -1,3 +1,6 @@
+<!--
+  LandingView — page d’accueil (/) : présentation statique + liens login/register.
+-->
 <template>
   <div class="page">
 

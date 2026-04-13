@@ -34,10 +34,14 @@
 </template>
 
 <script setup>
+/** Page /login : API Express + enregistrement de la session dans le store Pinia (annexe SIO2) */
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { useAuthStore } from '@/stores/auth.js'
+import { API_BASE } from '@/config.js'
 
 const router = useRouter()
+const auth = useAuthStore()
 const name = ref('')
 const password = ref('')
 const successMessage = ref('')
@@ -47,8 +51,7 @@ const handleLogin = async () => {
   errorMessage.value = ''
   successMessage.value = ''
   try {
-    const base = import.meta.env.VITE_API_BASE || 'http://localhost:3000'
-    const response = await fetch(`${base}/login`, {
+    const response = await fetch(`${API_BASE}/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: name.value, password: password.value }),
@@ -58,8 +61,7 @@ const handleLogin = async () => {
       throw new Error(err.message || 'Erreur de connexion')
     }
     const data = await response.json()
-    localStorage.setItem('token', data.token)
-    localStorage.setItem('userName', name.value)
+    auth.login({ token: data.token, user: data.user })
     successMessage.value = 'Connexion réussie !'
     setTimeout(() => router.push('/sio-social'), 1000)
   } catch (err) {
@@ -68,7 +70,7 @@ const handleLogin = async () => {
 }
 
 const handleLogout = () => {
-  localStorage.removeItem('token')
+  auth.logout()
   successMessage.value = 'Vous êtes déconnecté.'
   errorMessage.value = ''
 }

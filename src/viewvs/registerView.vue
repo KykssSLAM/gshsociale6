@@ -41,23 +41,32 @@
 </template>
 
 <script setup>
+/**
+ * Page /register — inscription.
+ * Envoie nom + email + mot de passe au backend (POST /register).
+ * Pas de JWT ici : après succès, l’utilisateur va en général sur /login pour se connecter.
+ */
 import { ref } from 'vue'
+import { API_BASE } from '@/config.js'
 
+// Champs du formulaire (v-model dans le template)
 const name = ref('')
 const email = ref('')
 const password = ref('')
 const confirmPassword = ref('')
+// Messages affichés sous le formulaire
 const errorMessage = ref('')
 const successMessage = ref('')
 
 const handleRegister = async () => {
+  // Vérification côté client avant tout appel réseau
   if (password.value !== confirmPassword.value) {
     errorMessage.value = 'Le mot de passe ne correspond pas'
     return
   }
   try {
-    const base = import.meta.env.VITE_API_BASE || 'http://localhost:3000'
-    const res = await fetch(`${base}/register`, {
+    // Corps JSON identique à ce qu’attend Express sur la route /register
+    const res = await fetch(`${API_BASE}/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: name.value, email: email.value, password: password.value }),
@@ -67,10 +76,12 @@ const handleRegister = async () => {
       successMessage.value = 'Inscription réussie !'
       errorMessage.value = ''
     } else {
+      // ex. nom déjà pris : le serveur renvoie { message: "..." }
       errorMessage.value = data.message || 'Erreur lors de l’inscription'
       successMessage.value = ''
     }
   } catch (err) {
+    // fetch lève une erreur si pas de réseau, CORS, etc.
     errorMessage.value = 'Serveur injoignable. Vérifie que ton API tourne et que l’URL est correcte.'
     successMessage.value = ''
   }

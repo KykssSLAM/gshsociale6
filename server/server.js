@@ -1,6 +1,15 @@
+/**
+ * =============================================================================
+ * API BACKEND — server/server.js  (Express + JWT + fichier db.json)
+ * =============================================================================
+ * Points clés :
+ *   • Persistance : lecture/écriture de ../db.json (pas de SQL).
+ *   • Auth : JWT dans Authorization: Bearer <token>, middleware requireAuth.
+ *   • Images profil/posts : souvent data URL base64 → limite JSON express.json.
+ * =============================================================================
+ */
 import express from 'express'
 import cors from 'cors'
-import crypto from 'crypto'
 import jwt from 'jsonwebtoken'
 import fs from 'fs'
 import path from 'path'
@@ -12,13 +21,15 @@ const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret-a-changer'
 const JWT_EXPIRES_IN = '2h'
 
 app.use(cors({ origin: true, credentials: true }))
+// 8mb pour accepter les images encodées en JSON (avatarUrl / imageUrl des posts)
 app.use(express.json({ limit: '8mb' }))
 
-// Résolution du chemin vers db.json
+// --- Chemin vers la base fichier (à la racine du projet, pas dans server/) ---
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 const DB_PATH = path.resolve(__dirname, '../db.json')
 
+/** charge db.json — structure { user, posts, likes, comments } */
 function readDb() {
   try {
     const raw = fs.readFileSync(DB_PATH, 'utf8')
@@ -42,6 +53,7 @@ function getUserById(db, userId) {
   return db.user.find((u) => Number(u.id) === id) || null
 }
 
+/** vérifie le JWT, pose req.auth.userId (payload.sub) */
 function requireAuth(req, res, next) {
   const header = req.headers.authorization
   if (!header || !header.startsWith('Bearer ')) {
@@ -71,10 +83,12 @@ function toISOorNow(value) {
   return d.toISOString()
 }
 
+// --- Santé (pas d’auth) ---
 app.get('/health', (req, res) => {
   res.json({ ok: true, service: 'gshsocial-api', time: new Date().toISOString() })
 })
 
+// inscription — crée un user avec bio/avatarUrl vides
 app.post('/register', (req, res) => {
   const { name, email, password } = req.body ?? {}
 
@@ -107,7 +121,7 @@ app.post('/register', (req, res) => {
     id,
     name: normalizedName,
     email: normalizedEmail,
-    password: String(password), // dev only (à hasher plus tard)
+    password: String(password), 
     bio: '',
     avatarUrl: '',
   })
@@ -117,6 +131,7 @@ app.post('/register', (req, res) => {
   return res.status(201).json({ ok: true })
 })
 
+// connexion — renvoie token JWT + infos user (id, bio, avatarUrl)
 app.post('/login', (req, res) => {
   const { name, password } = req.body ?? {}
 
@@ -147,7 +162,7 @@ app.post('/login', (req, res) => {
   })
 })
 
-// ---------- Auth & profils ----------
+// ---------- Auth & profils (toutes les routes ci-dessous : requireAuth) ----------
 app.get('/me', requireAuth, (req, res) => {
   const db = readDb()
   const user = getUserById(db, req.auth.userId)
@@ -164,6 +179,7 @@ app.get('/me', requireAuth, (req, res) => {
   })
 })
 
+// mise à jour profil connecté (bio, avatarUrl data URL, nom optionnel)
 app.patch('/profiles/me', requireAuth, (req, res) => {
   const { name, bio, avatarUrl } = req.body ?? {}
   const db = readDb()
@@ -205,6 +221,7 @@ app.get('/profiles/:userId', requireAuth, (req, res) => {
   })
 })
 
+// liste des posts d’un utilisateur (profil) + likes/comments enrichis
 app.get('/profiles/:userId/posts', requireAuth, (req, res) => {
   const db = readDb()
   const viewerId = Number(req.auth.userId)
@@ -212,6 +229,7 @@ app.get('/profiles/:userId/posts', requireAuth, (req, res) => {
   const profileUser = getUserById(db, profileId)
   if (!profileUser) return res.status(404).json({ message: 'Utilisateur introuvable' })
 
+  // agrégation likes / commentaires par postId (même logique que GET /posts)
   const likesByPost = new Map()
   const likedByViewerPost = new Set()
   for (const l of db.likes) {
@@ -260,12 +278,12 @@ app.get('/profiles/:userId/posts', requireAuth, (req, res) => {
   return res.json({ posts })
 })
 
-// ---------- Posts, likes, commentaires ----------
+// ---------- Fil global + CRUD posts + likes + commentaires ----------
 app.get('/posts', requireAuth, (req, res) => {
   const db = readDb()
   const userId = Number(req.auth.userId)
 
-  // Index rapide pour limiter les boucles
+  // index likes/comments pour éviter trop de reparcours
   const likesByPost = new Map()
   const likedByUserPost = new Set()
   for (const l of db.likes) {
@@ -314,6 +332,7 @@ app.get('/posts', requireAuth, (req, res) => {
   return res.json({ posts })
 })
 
+// création post — authorId = user du token ; imageUrl optionnel (souvent JPEG base64)
 app.post('/posts', requireAuth, (req, res) => {
   const { content, imageUrl } = req.body ?? {}
   const db = readDb()
@@ -392,6 +411,7 @@ app.delete('/posts/:postId', requireAuth, (req, res) => {
   return res.json({ ok: true })
 })
 
+// toggle like (si déjà liké → retire le like)
 app.post('/posts/:postId/like', requireAuth, (req, res) => {
   const postId = Number(req.params.postId)
   const db = readDb()
@@ -449,6 +469,7 @@ app.post('/posts/:postId/comments', requireAuth, (req, res) => {
   })
 })
 
+// démarrage — URL affichée en console (souvent http://localhost:3001)
 app.listen(PORT, () => {
   // eslint-disable-next-line no-console
   console.log(`API GSH Social (Express): http://localhost:${PORT}`)

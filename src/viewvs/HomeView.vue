@@ -1,3 +1,4 @@
+<!-- Page /sio-social : liste des posts + formulaire pour en publier un -->
 <template>
   <div v-if="isLoggedIn" class="page">
     <header class="topbar">
@@ -23,7 +24,7 @@
           class="input input-file"
           type="file"
           accept="image/*"
-          @change="handlePostImageFileChange"
+          @change="onPostImageSelected"
         />
         <p class="hint">Ajoute une image depuis ton explorateur (optionnel).</p>
         <button class="btn-main btn-full" type="button" @click="addPost" :disabled="!newPost.trim()">
@@ -50,7 +51,7 @@
                   {{ post.author?.name || 'Utilisateur' }}
                 </router-link>
               </div>
-              <div class="post-date">{{ formatDate(post.createdAt) }}</div>
+              <div class="post-date">{{ formatDateFr(post.createdAt) }}</div>
             </div>
           </div>
 
@@ -81,230 +82,172 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+/**
+ * Page « Fil » (/sio-social) — logique :
+ * - Lire l’utilisateur connecté (/me), charger les posts (/posts), enrichir les avatars manquants.
+ * - Publier un post (texte + image optionnelle en base64 compressée).
+ * - Liker un post ; en cas de 401, déconnexion et retour login.
+ */
+import { ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
+import { storeToRefs } from 'pinia'
+import { useAuthStore } from '@/stores/auth.js'
+import { API_BASE } from '@/config.js'
+import { authHeaders } from '@/utils/authHeaders.js'
+import { formatDateFr } from '@/utils/formatDate.js'
+import { fileToCompressedJpeg } from '@/utils/imageCompress.js'
 
+// Navigation programmatique (ex. rediriger vers /login après déconnexion)
 const router = useRouter()
-const base = import.meta.env.VITE_API_BASE || 'http://localhost:3001'
-const userName = ref('')
-const userId = ref('')
+// Store Pinia : token, nom, etc. (réactif)
+const auth = useAuthStore()
+// storeToRefs : garde la réactivité sur userName, userId, isLoggedIn quand on les utilise dans le template
+const { userName, userId, isLoggedIn } = storeToRefs(auth)
+
+// Texte du nouveau post + image (data URL JPEG après compression)
 const newPost = ref('')
 const newImageUrl = ref('')
+// Liste des publications renvoyée par l’API
 const posts = ref([])
-const commentDraft = ref({})
-const authorAvatarMap = ref({})
-const isLoggedIn = computed(() => !!localStorage.getItem('token'))
+/**
+ * Cache local { userId → urlAvatar } : le fil ne renvoie pas toujours l’avatar de chaque auteur,
+ * donc on complète par un appel GET /profiles/:id pour ceux qui manquent.
+ */
+const avatarByUserId = ref({})
 
+// Au premier affichage de la page : charger le fil
 onMounted(() => {
-  userName.value = localStorage.getItem('userName') || ''
-  userId.value = localStorage.getItem('userId') || ''
-  void refresh()
+  loadFeed()
 })
 
-const getAuthHeaders = () => {
-  const token = localStorage.getItem('token')
-  if (!token) return {}
-  return { Authorization: `Bearer ${token}` }
-}
-
-const formatDate = (isoOrString) => {
-  if (!isoOrString) return ''
-  const d = new Date(isoOrString)
-  if (Number.isNaN(d.getTime())) return String(isoOrString)
-  return d.toLocaleString('fr-FR')
-}
-
-const handleUnauthorized = () => {
-  localStorage.removeItem('token')
-  localStorage.removeItem('userName')
+/** Jeton expiré ou invalide : on vide la session et on renvoie vers la page de connexion */
+function onUnauthorized() {
+  auth.logout()
   router.push('/login')
 }
 
-const refresh = async () => {
-  const token = localStorage.getItem('token')
-  if (!token) return
+/**
+ * Enchaîne : 1) /me pour mettre à jour le profil dans le store + notre propre avatar dans le cache
+ *           2) /posts pour la liste
+ *           3) fillAuthorAvatars pour les photos d’auteur manquantes
+ */
+async function loadFeed() {
+  if (!auth.token) return
 
   try {
-    const meRes = await fetch(`${base}/me`, { headers: getAuthHeaders() })
-    if (meRes.status === 401) return handleUnauthorized()
+    const meRes = await fetch(`${API_BASE}/me`, { headers: authHeaders() })
+    if (meRes.status === 401) return onUnauthorized()
     if (meRes.ok) {
-      const meData = await meRes.json()
-      userName.value = meData?.user?.name || userName.value
-      if (meData?.user?.name) localStorage.setItem('userName', meData.user.name)
-      if (meData?.user?.id) {
-        userId.value = String(meData.user.id)
-        localStorage.setItem('userId', String(meData.user.id))
-      }
-      if (meData?.user?.id && meData?.user?.avatarUrl) {
-        authorAvatarMap.value[String(meData.user.id)] = String(meData.user.avatarUrl)
+      const { user } = await meRes.json()
+      if (user) {
+        auth.patchFromMe(user) // synchronise nom / id / bio côté store
+        if (user.id && user.avatarUrl) {
+          avatarByUserId.value[String(user.id)] = String(user.avatarUrl)
+        }
       }
     }
-  } catch { /* ignore */ }
+  } catch {
+    // Pas de réseau : on n’abandonne pas, on tente quand même de charger les posts
+  }
 
-  const postsRes = await fetch(`${base}/posts`, { headers: getAuthHeaders() })
-  if (postsRes.status === 401) return handleUnauthorized()
+  const postsRes = await fetch(`${API_BASE}/posts`, { headers: authHeaders() })
+  if (postsRes.status === 401) return onUnauthorized()
   if (!postsRes.ok) return
 
-  const postsData = await postsRes.json()
-  posts.value = postsData?.posts || []
-  await hydrateMissingAuthorAvatars()
-  if (import.meta.env.DEV) {
-    // eslint-disable-next-line no-console
-    console.debug('[SIO Social] Fil chargé —', posts.value.length, 'publication(s)')
-  }
+  const data = await postsRes.json()
+  posts.value = data?.posts || []
+  await fillAuthorAvatars()
 }
 
-const hydrateMissingAuthorAvatars = async () => {
-  const idsToFetch = Array.from(
-    new Set(
-      posts.value
-        .map((p) => String(p?.author?.id || ''))
-        .filter((id) => id && !authorAvatarMap.value[id]),
-    ),
-  )
-  if (idsToFetch.length === 0) {
-    posts.value = posts.value.map((p) => ({
-      ...p,
-      author: { ...p.author, avatarUrl: p?.author?.avatarUrl || authorAvatarMap.value[String(p?.author?.id || '')] || '' },
-    }))
-    return
+/**
+ * Pour chaque auteur de post sans avatar dans la réponse : une requête profil en parallèle,
+ * puis on recolle avatarUrl sur chaque post pour l’affichage.
+ */
+async function fillAuthorAvatars() {
+  const needIds = new Set()
+  for (const p of posts.value) {
+    const id = String(p?.author?.id || '')
+    if (!id || p.author?.avatarUrl || avatarByUserId.value[id]) continue
+    needIds.add(id)
   }
 
   await Promise.all(
-    idsToFetch.map(async (id) => {
+    [...needIds].map(async (id) => {
       try {
-        const res = await fetch(`${base}/profiles/${id}`, { headers: getAuthHeaders() })
+        const res = await fetch(`${API_BASE}/profiles/${id}`, { headers: authHeaders() })
         if (!res.ok) return
-        const data = await res.json()
-        authorAvatarMap.value[id] = String(data?.user?.avatarUrl || '')
+        const json = await res.json()
+        avatarByUserId.value[id] = String(json?.user?.avatarUrl || '')
       } catch {
-        // ignore
+        // profil introuvable ou erreur réseau : on laisse vide
       }
     }),
   )
 
-  posts.value = posts.value.map((p) => ({
-    ...p,
-    author: { ...p.author, avatarUrl: p?.author?.avatarUrl || authorAvatarMap.value[String(p?.author?.id || '')] || '' },
-  }))
+  posts.value = posts.value.map((p) => {
+    const id = String(p?.author?.id || '')
+    const url = p?.author?.avatarUrl || avatarByUserId.value[id] || ''
+    return { ...p, author: { ...p.author, avatarUrl: url } }
+  })
 }
 
-const fileToDataUrl = (file) =>
-  new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result || ''))
-    reader.onerror = () => reject(new Error('Impossible de lire le fichier sélectionné.'))
-    reader.readAsDataURL(file)
-  })
-
-const loadImageElement = (dataUrl) =>
-  new Promise((resolve, reject) => {
-    const img = new Image()
-    img.onload = () => resolve(img)
-    img.onerror = () => reject(new Error('Image invalide.'))
-    img.src = dataUrl
-  })
-
-const compressImageDataUrl = async (dataUrl, maxSide = 1080, quality = 0.8) => {
-  const img = await loadImageElement(dataUrl)
-  const ratio = Math.min(1, maxSide / Math.max(img.width, img.height))
-  const width = Math.max(1, Math.round(img.width * ratio))
-  const height = Math.max(1, Math.round(img.height * ratio))
-  const canvas = document.createElement('canvas')
-  canvas.width = width
-  canvas.height = height
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return dataUrl
-  ctx.drawImage(img, 0, 0, width, height)
-  return canvas.toDataURL('image/jpeg', quality)
-}
-
-const handlePostImageFileChange = (event) => {
+/** Fichier choisi dans l’input type=file → image compressée en JPEG (data URL) pour limiter la taille du JSON */
+async function onPostImageSelected(event) {
   const file = event?.target?.files?.[0]
-  if (!file) return
-  if (!String(file.type || '').startsWith('image/')) return
-
-  ;(async () => {
-    try {
-      const sourceDataUrl = await fileToDataUrl(file)
-      newImageUrl.value = await compressImageDataUrl(sourceDataUrl)
-    } catch {
-      newImageUrl.value = ''
-    }
-  })()
+  if (!file || !String(file.type || '').startsWith('image/')) return
+  try {
+    newImageUrl.value = await fileToCompressedJpeg(file, { maxSide: 1080, quality: 0.8 })
+  } catch {
+    newImageUrl.value = ''
+  }
 }
 
-const addPost = async () => {
+/** POST /posts : envoie le texte et éventuellement imageUrl ; ajoute le post en tête de liste si succès */
+async function addPost() {
   const content = newPost.value.trim()
   if (!content) return
 
-  const payload = { content }
-  if (newImageUrl.value.trim()) payload.imageUrl = newImageUrl.value.trim()
+  const body = { content }
+  if (newImageUrl.value.trim()) body.imageUrl = newImageUrl.value.trim()
 
-  const res = await fetch(`${base}/posts`, {
+  const res = await fetch(`${API_BASE}/posts`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-    body: JSON.stringify(payload),
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify(body),
   })
 
-  if (res.status === 401) return handleUnauthorized()
+  if (res.status === 401) return onUnauthorized()
   if (!res.ok) return
 
   newPost.value = ''
   newImageUrl.value = ''
 
   try {
-    const data = await res.json()
-    if (data?.post) {
-      posts.value.unshift(data.post)
-      if (import.meta.env.DEV) {
-        // eslint-disable-next-line no-console
-        console.debug('[SIO Social] Post publié —', String(data.post.content).slice(0, 120))
-      }
-    }
-  } catch { /* fallback */ }
-
-  commentDraft.value = {}
+    const json = await res.json()
+    if (json?.post) posts.value.unshift(json.post)
+  } catch {
+    // corps de réponse absent ou invalide
+  }
 }
 
-const toggleLike = async (postId) => {
-  const res = await fetch(`${base}/posts/${postId}/like`, {
+/** POST /posts/:id/like : le serveur renvoie liked + likeCount ; on met à jour le post dans le tableau local */
+async function toggleLike(postId) {
+  const res = await fetch(`${API_BASE}/posts/${postId}/like`, {
     method: 'POST',
-    headers: getAuthHeaders(),
+    headers: authHeaders(),
   })
-  if (res.status === 401) return handleUnauthorized()
+  if (res.status === 401) return onUnauthorized()
   if (!res.ok) return
 
-  const data = await res.json()
+  const json = await res.json()
   const post = posts.value.find((p) => Number(p.id) === Number(postId))
   if (!post) return
-  post.likedByMe = !!data?.liked
-  post.likeCount = Number(data?.likeCount || 0)
+  post.likedByMe = !!json?.liked
+  post.likeCount = Number(json?.likeCount || 0)
 }
 
-const addComment = async (postId) => {
-  const draft = String(commentDraft.value?.[postId] ?? '').trim()
-  if (!draft) return
-
-  const res = await fetch(`${base}/posts/${postId}/comments`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-    body: JSON.stringify({ content: draft }),
-  })
-  if (res.status === 401) return handleUnauthorized()
-  if (!res.ok) return
-
-  const data = await res.json()
-  const post = posts.value.find((p) => Number(p.id) === Number(postId))
-  if (!post) return
-  if (!post.comments) post.comments = []
-  post.comments.push(data?.comment)
-  commentDraft.value[postId] = ''
-}
-
-const handleLogout = () => {
-  localStorage.removeItem('token')
-  localStorage.removeItem('userName')
+function handleLogout() {
+  auth.logout()
   router.push('/login')
 }
 </script>

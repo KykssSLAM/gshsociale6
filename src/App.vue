@@ -1,4 +1,8 @@
 <script setup>
+/**
+ * App.vue — coque globale (nav + footer), <router-view> affiche la page courante.
+ * Landing (/) sans barre du haut ; autres routes avec layout complet.
+ */
 import { RouterLink, RouterView, useRoute } from 'vue-router'
 import { computed } from 'vue'
 

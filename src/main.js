@@ -1,3 +1,4 @@
+/** Démarre l’app Vue : Pinia + Router, puis montage dans #app (index.html) */
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 

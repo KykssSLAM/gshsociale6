@@ -1,9 +1,10 @@
+<!-- Page /profile/:id : infos utilisateur + ses posts ; formulaire d’édition si c’est ton profil -->
 <template>
   <div v-if="isLoggedIn" class="page">
     <header class="topbar">
       <router-link class="brand" to="/sio-social">SIO Social</router-link>
       <div class="topbar-right">
-        <router-link v-if="myUserId" class="btn-sec" :to="`/profile/${myUserId}`">Mon profil</router-link>
+        <router-link v-if="userId" class="btn-sec" :to="`/profile/${userId}`">Mon profil</router-link>
         <button class="btn-sec" type="button" @click="handleLogout">Déconnexion</button>
       </div>
     </header>
@@ -28,7 +29,7 @@
         </div>
       </section>
 
-      <section v-if="canEditProfile" class="card">
+      <section v-if="isMyProfile" class="card">
         <h2 class="card-title">Modifier mon profil</h2>
         <p v-if="editError" class="msg msg--err">{{ editError }}</p>
         <p v-if="editSuccess" class="msg msg--ok">{{ editSuccess }}</p>
@@ -39,7 +40,7 @@
           class="input input-file"
           type="file"
           accept="image/*"
-          @change="handleAvatarFileChange"
+          @change="onAvatarFileSelected"
         />
         <p class="hint">Choisis une image depuis ton explorateur (JPG, PNG, WEBP...).</p>
 
@@ -73,7 +74,7 @@
                   {{ post.author?.name || 'Utilisateur' }}
                 </router-link>
               </div>
-              <div class="post-date">{{ formatDate(post.createdAt) }}</div>
+              <div class="post-date">{{ formatDateFr(post.createdAt) }}</div>
             </div>
           </div>
 
@@ -101,49 +102,50 @@
 </template>
 
 <script setup>
+/**
+ * Page profil /profile/:id — logique :
+ * - Afficher les infos publiques + les posts de cet utilisateur.
+ * - Si l’URL correspond à « mon » id (userId du store), afficher le formulaire d’édition (PATCH /profiles/me).
+ * - Au chargement, si le store n’a pas encore userId (ex. rechargement de page), on le récupère via GET /me.
+ */
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { storeToRefs } from 'pinia'
+import { useAuthStore } from '@/stores/auth.js'
+import { API_BASE } from '@/config.js'
+import { authHeaders } from '@/utils/authHeaders.js'
+import { formatDateFr } from '@/utils/formatDate.js'
+import { fileToCompressedJpeg } from '@/utils/imageCompress.js'
 
-const route = useRoute()
+const route = useRoute() // params.id = id du profil affiché
 const router = useRouter()
+const auth = useAuthStore()
+const { userId, isLoggedIn } = storeToRefs(auth)
 
-const base = import.meta.env.VITE_API_BASE || 'http://localhost:3001'
-const isLoggedIn = computed(() => !!localStorage.getItem('token'))
-const myUserId = ref(localStorage.getItem('userId') || '')
-
-const profile = ref(null)
-const posts = ref([])
+const profile = ref(null) // utilisateur chargé depuis GET /profiles/:id
+const posts = ref([]) // posts de cet utilisateur
 const loadingProfile = ref(false)
 const loadingPosts = ref(false)
 const errorProfile = ref('')
-const editBio = ref('')
-const editAvatarUrl = ref('')
+const editBio = ref('') // champs du formulaire (liés au v-model)
+const editAvatarUrl = ref('') // data URL après compression ; envoyé au serveur au save
 const editError = ref('')
 const editSuccess = ref('')
 const savingProfile = ref(false)
-const canEditProfile = computed(() => String(route.params.id || '') === String(myUserId.value || ''))
 
-const getAuthHeaders = () => {
-  const token = localStorage.getItem('token')
-  if (!token) return {}
-  return { Authorization: `Bearer ${token}` }
-}
+/** true si l’id dans l’URL est le même que celui du compte connecté → on montre « Modifier mon profil » */
+const isMyProfile = computed(() => String(route.params.id || '') === String(userId.value || ''))
 
-const handleUnauthorized = () => {
-  localStorage.removeItem('token')
-  localStorage.removeItem('userName')
-  localStorage.removeItem('userId')
+function onUnauthorized() {
+  auth.logout()
   router.push('/login')
 }
 
-const formatDate = (isoOrString) => {
-  if (!isoOrString) return ''
-  const d = new Date(isoOrString)
-  if (Number.isNaN(d.getTime())) return String(isoOrString)
-  return d.toLocaleString('fr-FR')
-}
-
-const loadProfileAndPosts = async () => {
+/**
+ * Deux appels séquentiels : 1) détail profil 2) liste des posts de ce profil.
+ * Les erreurs profil sont affichées ; pour les posts on vide silencieusement en cas d’échec.
+ */
+async function loadProfileAndPosts() {
   const id = route.params.id
   if (!id) return
 
@@ -154,14 +156,14 @@ const loadProfileAndPosts = async () => {
   loadingPosts.value = true
 
   try {
-    const res = await fetch(`${base}/profiles/${id}`, { headers: getAuthHeaders() })
-    if (res.status === 401) return handleUnauthorized()
+    const res = await fetch(`${API_BASE}/profiles/${id}`, { headers: authHeaders() })
+    if (res.status === 401) return onUnauthorized()
     if (!res.ok) {
       const err = await res.json().catch(() => ({}))
       throw new Error(err?.message || 'Impossible de charger le profil.')
     }
-    const data = await res.json()
-    profile.value = data?.user || null
+    const json = await res.json()
+    profile.value = json?.user || null
     editBio.value = profile.value?.bio || ''
     editAvatarUrl.value = profile.value?.avatarUrl || ''
   } catch (e) {
@@ -172,14 +174,14 @@ const loadProfileAndPosts = async () => {
   }
 
   try {
-    const res = await fetch(`${base}/profiles/${id}/posts`, { headers: getAuthHeaders() })
-    if (res.status === 401) return handleUnauthorized()
+    const res = await fetch(`${API_BASE}/profiles/${id}/posts`, { headers: authHeaders() })
+    if (res.status === 401) return onUnauthorized()
     if (!res.ok) {
       posts.value = []
       return
     }
-    const data = await res.json()
-    posts.value = data?.posts || []
+    const json = await res.json()
+    posts.value = json?.posts || []
   } catch {
     posts.value = []
   } finally {
@@ -187,29 +189,28 @@ const loadProfileAndPosts = async () => {
   }
 }
 
-const saveProfile = async () => {
+/** Enregistre bio + avatar (data URL) sur « mon » profil côté serveur, puis met à jour le store pour le reste de l’app */
+async function saveProfile() {
   editError.value = ''
   editSuccess.value = ''
-
-  const payload = {
-    bio: String(editBio.value || ''),
-    avatarUrl: String(editAvatarUrl.value || '').trim(),
-  }
-
   savingProfile.value = true
   try {
-    const res = await fetch(`${base}/profiles/me`, {
+    const res = await fetch(`${API_BASE}/profiles/me`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-      body: JSON.stringify(payload),
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
+      body: JSON.stringify({
+        bio: String(editBio.value || ''),
+        avatarUrl: String(editAvatarUrl.value || '').trim(),
+      }),
     })
-    if (res.status === 401) return handleUnauthorized()
+    if (res.status === 401) return onUnauthorized()
     if (!res.ok) {
       const err = await res.json().catch(() => ({}))
       throw new Error(err?.message || 'Impossible de mettre à jour le profil.')
     }
-    const data = await res.json()
-    profile.value = data?.user || profile.value
+    const json = await res.json()
+    profile.value = json?.user || profile.value
+    if (json?.user) auth.patchFromMe(json.user)
     editBio.value = profile.value?.bio || ''
     editAvatarUrl.value = profile.value?.avatarUrl || ''
     editSuccess.value = 'Profil mis à jour.'
@@ -220,109 +221,69 @@ const saveProfile = async () => {
   }
 }
 
-const ensureMyUserId = async () => {
-  if (myUserId.value) return
+/** Après F5, le store peut ne pas avoir userId : /me le remplit pour que isMyProfile fonctionne */
+async function ensureMyUserId() {
+  if (userId.value) return
   try {
-    const res = await fetch(`${base}/me`, { headers: getAuthHeaders() })
-    if (res.status === 401) return handleUnauthorized()
+    const res = await fetch(`${API_BASE}/me`, { headers: authHeaders() })
+    if (res.status === 401) return onUnauthorized()
     if (!res.ok) return
-    const data = await res.json()
-    const id = data?.user?.id
-    if (id) {
-      myUserId.value = String(id)
-      localStorage.setItem('userId', String(id))
-    }
+    const json = await res.json()
+    if (json?.user) auth.patchFromMe(json.user)
   } catch {
-    // ignore: l'UI continue de fonctionner en lecture seule
+    // pas d’id : la page reste consultable en lecture si l’API le permet
   }
 }
 
-const fileToDataUrl = (file) =>
-  new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result || ''))
-    reader.onerror = () => reject(new Error('Impossible de lire le fichier sélectionné.'))
-    reader.readAsDataURL(file)
-  })
-
-const loadImageElement = (dataUrl) =>
-  new Promise((resolve, reject) => {
-    const img = new Image()
-    img.onload = () => resolve(img)
-    img.onerror = () => reject(new Error('Image invalide.'))
-    img.src = dataUrl
-  })
-
-const compressImageDataUrl = async (dataUrl, maxSide = 720, quality = 0.78) => {
-  const img = await loadImageElement(dataUrl)
-  const ratio = Math.min(1, maxSide / Math.max(img.width, img.height))
-  const width = Math.max(1, Math.round(img.width * ratio))
-  const height = Math.max(1, Math.round(img.height * ratio))
-
-  const canvas = document.createElement('canvas')
-  canvas.width = width
-  canvas.height = height
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return dataUrl
-  ctx.drawImage(img, 0, 0, width, height)
-  return canvas.toDataURL('image/jpeg', quality)
-}
-
-const handleAvatarFileChange = (event) => {
+/** Fichier image → JPEG compressé en data URL ; l’enregistrement serveur se fait au clic sur « Enregistrer » */
+async function onAvatarFileSelected(event) {
   const file = event?.target?.files?.[0]
   if (!file) return
   if (!String(file.type || '').startsWith('image/')) {
-    editError.value = 'Le fichier sélectionné doit être une image.'
+    editError.value = 'Choisis une image (JPG, PNG…).'
     editSuccess.value = ''
     return
   }
-
-  ;(async () => {
-    try {
-      const sourceDataUrl = await fileToDataUrl(file)
-      const compressed = await compressImageDataUrl(sourceDataUrl)
-      editAvatarUrl.value = compressed
-      editError.value = ''
-      editSuccess.value = 'Image prête et optimisée. Clique sur "Enregistrer les modifications".'
-    } catch (e) {
-      editError.value = e?.message || 'Impossible de traiter le fichier sélectionné.'
-      editSuccess.value = ''
-    }
-  })()
+  try {
+    editAvatarUrl.value = await fileToCompressedJpeg(file, { maxSide: 720, quality: 0.78 })
+    editError.value = ''
+    editSuccess.value = 'Image prête — clique sur Enregistrer.'
+  } catch (e) {
+    editError.value = e?.message || 'Fichier invalide.'
+    editSuccess.value = ''
+  }
 }
 
-const toggleLike = async (postId) => {
-  const res = await fetch(`${base}/posts/${postId}/like`, {
+/** Même principe que sur le fil : like/unlike et mise à jour locale du compteur */
+async function toggleLike(postId) {
+  const res = await fetch(`${API_BASE}/posts/${postId}/like`, {
     method: 'POST',
-    headers: getAuthHeaders(),
+    headers: authHeaders(),
   })
-  if (res.status === 401) return handleUnauthorized()
+  if (res.status === 401) return onUnauthorized()
   if (!res.ok) return
-
-  const data = await res.json()
+  const json = await res.json()
   const post = posts.value.find((p) => Number(p.id) === Number(postId))
   if (!post) return
-  post.likedByMe = !!data?.liked
-  post.likeCount = Number(data?.likeCount || 0)
+  post.likedByMe = !!json?.liked
+  post.likeCount = Number(json?.likeCount || 0)
 }
 
-const handleLogout = () => {
-  localStorage.removeItem('token')
-  localStorage.removeItem('userName')
-  localStorage.removeItem('userId')
+function handleLogout() {
+  auth.logout()
   router.push('/login')
 }
 
 onMounted(() => {
-  myUserId.value = localStorage.getItem('userId') || ''
-  void ensureMyUserId()
-  void loadProfileAndPosts()
+  ensureMyUserId()
+  loadProfileAndPosts()
 })
 
+/** Si on change d’utilisateur dans l’URL sans quitter la page, on recharge tout */
 watch(
   () => route.params.id,
   () => {
-    void loadProfileAndPosts()
+    loadProfileAndPosts()
   },
 )
 </script>
